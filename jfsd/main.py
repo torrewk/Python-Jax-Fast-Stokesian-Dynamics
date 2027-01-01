@@ -1190,18 +1190,6 @@ def wrap_sd(
         # Check for invalid positions
         if (jnp.isnan(positions)).any() or (jnp.isinf(positions)).any():
                 raise ValueError("Invalid particles positions. Abort!")
-        # Update neighborlists
-        nl_ff, nl_lub, nl_prec, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 3.99, 2.1, unique_pairs, box)
-        # Check for overlaps
-        check_overlap(positions, num_particles, unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, max(ewald_cut, 3.99), nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
-            unique_pairs, nl_ff, nl_lub, nl_prec, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
-            nl_positions, nl_box = positions, box
-        if boundary_flag == 0:
-            gaussian_grid_spacing = utils.precompute_grid_distancing(
-                gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
-            )
-            
         # if system is sheared, strain wave-vectors grid and update box tilt factor
         if shear_rate_0 != 0:
             xy = shear.update_box_tilt_factor(time_step, shear_rate_0, xy, step, shear_frequency)
@@ -1219,6 +1207,18 @@ def wrap_sd(
         elif (step % 100) == 0:
             n_iter_Lanczos_ff = 5
             n_iter_Lanczos_nf = 5
+
+        # Update neighborlists
+        nl_ff, nl_lub, nl_prec, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 3.99, 2.1, unique_pairs, box)
+        # Check for overlaps
+        check_overlap(positions, num_particles, unique_pairs, box)
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, max(ewald_cut, 3.99), nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+            unique_pairs, nl_ff, nl_lub, nl_prec, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
+            nl_positions, nl_box = positions, box
+        if boundary_flag == 0:
+            gaussian_grid_spacing = utils.precompute_grid_distancing(
+                gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
+            )
 
         # write trajectory to file
         if (step % writing_period) == 0:
@@ -1743,16 +1743,6 @@ def wrap_rpy(
             shear_rate, positions, general_velocity, time_step
         )
         
-        # Update neighborlists
-        nl_ff, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 0., 0., unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, ewald_cut, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
-            unique_pairs, nl_ff, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 0., 0., xy, initial_safety_margin=nl_safety_margin)
-            nl_positions, nl_box = positions, box
-        if boundary_flag == 0:
-            gaussian_grid_spacing = utils.precompute_grid_distancing(
-                gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
-            )
-            
         # if system is sheared, strain wave-vectors grid and update box tilt factor
         if shear_rate_0 != 0:
             xy = shear.update_box_tilt_factor(time_step, shear_rate_0, xy, step, shear_frequency)
@@ -1767,6 +1757,16 @@ def wrap_rpy(
         # reset Lanczos number of iteration once in a while (avoid to do too many iterations if not needed, can be tuned for better performance)
         elif (step % 100) == 0:
             n_iter_Lanczos_ff = 5
+
+        # Update neighborlists
+        nl_ff, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 0., 0., unique_pairs, box)
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, ewald_cut, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+            unique_pairs, nl_ff, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 0., 0., xy, initial_safety_margin=nl_safety_margin)
+            nl_positions, nl_box = positions, box
+        if boundary_flag == 0:
+            gaussian_grid_spacing = utils.precompute_grid_distancing(
+                gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
+            )
 
         # write trajectory to file
         if (step % writing_period) == 0:
@@ -2002,18 +2002,18 @@ def wrap_bd(
         positions = update_positions(
             shear_rate, positions, general_velocity, time_step
         )
-        # Update neighborlists
-        nl, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, interaction_cutoff, 0., 0., unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, interaction_cutoff, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
-            unique_pairs, nl, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), interaction_cutoff, 0., 0., xy, initial_safety_margin=nl_safety_margin)
-            nl_positions, nl_box = positions, box
-        
         # if system is sheared, strain wave-vectors grid and update box tilt factor
         if shear_rate_0 != 0:
             xy = shear.update_box_tilt_factor(time_step, shear_rate_0, xy, step, shear_frequency)
             box = jnp.array([[lx, ly * xy, lz * 0.0], [0.0, ly, lz * 0.0], [0.0, 0.0, lz]])
             _, shift_fn = space.periodic_general(box, fractional_coordinates=False
             )
+
+        # Update neighborlists
+        nl, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, interaction_cutoff, 0., 0., unique_pairs, box)
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, interaction_cutoff, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+            unique_pairs, nl, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), interaction_cutoff, 0., 0., xy, initial_safety_margin=nl_safety_margin)
+            nl_positions, nl_box = positions, box
 
         # write trajectory to file
         if (step % writing_period) == 0:
