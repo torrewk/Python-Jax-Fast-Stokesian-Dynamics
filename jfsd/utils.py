@@ -137,13 +137,17 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
 
     # --- Cell List Construction ---
     # Choose cell size (here we use extended_cutoff*2 or the smallest box dimension)
-    cell_size = min(extended_cutoff, np.min(l) * 0.5)
+    # An integer number of cells has to fit into each side of the box. With a narrower last cell, pairs that
+    # reach across it through the periodic boundary would be two cells apart and would be missed.
+    n_cells = np.maximum(np.floor(l / extended_cutoff).astype(int), 1)
+    cell_size = l / n_cells
     # Shift positions so that the box goes from 0 to l (assumes positions originally centered at 0)
     shifted_positions = positions + l * 0.5
     cell_indices = np.floor(shifted_positions / cell_size).astype(int)
     
-    # Instead of using the full grid dims from the box, we use the occupied dimensions:
-    occupied_dims = cell_indices.max(axis=0) + 1
+    # Wrap indices of particles on the upper faces of the box (round-off), and use the full grid of cells for wrapping.
+    cell_indices %= n_cells
+    occupied_dims = n_cells
 
     # Build a dictionary mapping a cell (as a tuple) to the list of particle indices in that cell.
     cell_dict = {}
