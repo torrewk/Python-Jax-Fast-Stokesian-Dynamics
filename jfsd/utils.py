@@ -310,6 +310,32 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
     return nlist1, nlist2, nlist3[:, : num_particles*15], jnp.any(jnp.equal(nlist1, num_particles))
 
 
+@jit
+def lists_are_outdated(positions, list_positions, box, list_box, safety_margin):
+    """
+    Check whether a pair can have come within a cutoff without being in the neighbor lists.
+
+    When they are built, the lists hold all pairs closer than cutoff + safety_margin. The distance of a pair changes
+    by at most twice the largest displacement of a particle, plus the change of the box tilt.
+
+    Parameters
+    ----------
+    positions, list_positions : (N, 3) arrays
+        Current particle positions, and the positions for which the lists were built.
+    box, list_box : (3, 3) arrays
+        Current box, and the box for which the lists were built.
+    safety_margin : float
+        Margin with which the lists were built.
+
+    Returns
+    -------
+    bool
+        True if the lists have to be rebuilt.
+    """
+    moved = jnp.sqrt(jnp.max(jnp.sum(displacement_fn(positions, list_positions, box) ** 2, axis=-1)))
+    return 2.0 * moved + jnp.max(jnp.abs(box - list_box)) > safety_margin
+
+
 def check_ewald_cutoff(ewald_cut: float, box_x: float, box_y: float, box_z: float, error: float):
     """Check that Ewald cutoff is small enough to avoid interaction with the particles images during real-space part of calculation.
 
