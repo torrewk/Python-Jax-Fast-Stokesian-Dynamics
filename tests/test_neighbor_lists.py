@@ -75,7 +75,7 @@ def test_lists_are_rebuilt_in_time(strain):
     l, xy, box = np.full(3, side), 0.0, jnp.asarray(np.eye(3) * side, jnp.float32)
     x = rng.uniform(-side / 2, side / 2, (n, 3))
     unique, far, _, _, margin = utils.cpu_nlist(x, l, FAR_CUTOFF, NEAR_CUTOFF, 2.1, xy)
-    built_for, box_then, builds = jnp.asarray(x, jnp.float32), box, 1
+    built_for, box_then, builds, lengths = jnp.asarray(x, jnp.float32), box, 1, {unique.shape}
     for step in range(200):
         x = x + 0.1 * rng.normal(size=x.shape)
         x[:, 0] += strain * x[:, 1]
@@ -85,8 +85,19 @@ def test_lists_are_rebuilt_in_time(strain):
         if not some_masked or utils.lists_are_outdated(p, built_for, box, box_then, FAR_CUTOFF, margin):
             unique, far, _, _, margin = utils.cpu_nlist(x, l, FAR_CUTOFF, NEAR_CUTOFF, 2.1, xy)
             built_for, box_then, builds = p, box, builds + 1
+            lengths.add(unique.shape)
         assert not pairs_by_testing_all(x, side, FAR_CUTOFF - 1e-4, xy) - pairs_in_list(far, n)
         if strain != 0:
             xy = float(shear.update_box_tilt_factor(1.0, strain, xy, step, 0.0))
             box = jnp.array([[side, side * xy, 0.0], [0.0, side, 0.0], [0.0, 0.0, side]])
     assert 1 < builds < 100
+    assert len(lengths) <= 2  # functions that were compiled for these lengths are used again
+
+
+def test_entries_that_fill_the_lists_up():
+    """They are no pairs: they do not count as overlaps, nor as masked pairs when none of the true pairs is masked."""
+    x, box = jnp.array([[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [0.0, 2.5, 0.0]]), jnp.eye(3) * 20.0
+    unique, _, _, _, _ = utils.cpu_nlist(x, np.full(3, 20.0), FAR_CUTOFF, NEAR_CUTOFF, 2.1, 0.0)
+    assert pairs_in_list(unique, 3) == {(0, 1), (0, 2), (1, 2)}
+    assert utils.find_overlaps(x, 2.0, 3, unique, box) == 1
+    assert not utils.update_neighborlist(3, x, FAR_CUTOFF, NEAR_CUTOFF, 2.1, unique, box)[3]

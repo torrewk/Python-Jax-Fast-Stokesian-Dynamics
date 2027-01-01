@@ -113,7 +113,7 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     Returns
     -------
     unique_pairs : jnp.array
-        (2, num_pairs) array of unique neighbor pairs (with the smaller index first).
+        (2, length) array of unique neighbor pairs, filled up with num_particles to one of a few lengths.
     masked_pairs : jnp.array
         Neighbor list where pairs with distance >= nl_cutoff are replaced with num_particles.
     smaller_list_1 : jnp.array
@@ -133,7 +133,7 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
 
     safety_margin = initial_safety_margin
     max_neigh_prec = num_particles * 15
-    extended_cutoff = max(nl_cutoff, second_cutoff, third_cutoff) + safety_margin
+    extended_cutoff = float(max(nl_cutoff, second_cutoff, third_cutoff)) + safety_margin
     xy = float(xy)
 
     # --- Cell List Construction ---
@@ -223,6 +223,14 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     unique_pairs, unique_indices = np.unique(pairs, axis=1, return_index=True)
     dists = dists[unique_indices]
     
+    # Compiled functions depend on the length of the lists. Fill the lists up with masked pairs to one of a few lengths
+    # (eight per factor of two), so that after most rebuilds nothing has to be compiled again.
+    num_pairs = unique_pairs.shape[1]
+    length_step = max(2 ** (num_pairs.bit_length() - 4), 16)
+    num_masked = length_step - num_pairs % length_step
+    unique_pairs = np.pad(unique_pairs, ((0, 0), (0, num_masked)), constant_values=num_particles)
+    dists = np.pad(dists, (0, num_masked), constant_values=np.inf)
+    
     # --- Build the Masked Neighbor Lists ---
     # nlist1: For pairs with distance >= nl_cutoff, set both indices to num_particles.
     nlist1 = unique_pairs.copy()
@@ -301,8 +309,8 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
     nlist3 : jnp.array
         Neighbor list where pairs with distance >= third_cutoff are replaced with num_particles,
         sorted by the first index and truncated to a fixed maximum number of columns.
-    jnp.any(jnp.equal(nlist1, num_particles)) : bool
-        Boolean flag to indicate when lists need to be re-allocated.
+    some_masked : bool
+        Boolean flag to indicate when lists need to be re-allocated (if False).
     
     """
     delta = displacement_fn(positions[unique_pairs[0],:], positions[unique_pairs[1],:], box)
@@ -312,8 +320,9 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
     nlist3 = jnp.where(dist_sq > third_cutoff*third_cutoff, num_particles, unique_pairs)
     delta = jnp.argsort(nlist3[0,:])
     nlist3 = nlist3[:,delta]
+    some_masked = jnp.any(jnp.equal(nlist1, num_particles) & (unique_pairs < num_particles)) # entries that only fill the list do not count
     
-    return nlist1, nlist2, nlist3[:, : num_particles*15], jnp.any(jnp.equal(nlist1, num_particles))
+    return nlist1, nlist2, nlist3[:, : num_particles*15], some_masked
 
 
 @jit
@@ -755,7 +764,7 @@ def find_overlaps(positions: ArrayLike, sigma: float, num_particles: int,
     dr = displacement_fn(positions[nlist[0,:],:], positions[nlist[1,:],:], box)
     dist_sq = jnp.sum(dr*dr,axis=1)    
     sigma_sq = sigma * sigma
-    mask = jnp.where(dist_sq < sigma_sq, 1.0, 0.0)  # build mask from distances < cutoff    
+    mask = jnp.where((dist_sq < sigma_sq) & (nlist[0, :] < num_particles), 1.0, 0.0)  # build mask from distances < cutoff    
     return jnp.sum(mask)
 
 
