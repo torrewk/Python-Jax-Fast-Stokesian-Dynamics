@@ -1194,7 +1194,7 @@ def wrap_sd(
         nl_ff, nl_lub, nl_prec, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 3.99, 2.1, unique_pairs, box)
         # Check for overlaps
         check_overlap(positions, num_particles, unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, max(ewald_cut, 3.99), nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
             unique_pairs, nl_ff, nl_lub, nl_prec, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
             nl_positions, nl_box = positions, box
         if boundary_flag == 0:
@@ -1745,7 +1745,7 @@ def wrap_rpy(
         
         # Update neighborlists
         nl_ff, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 0., 0., unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, ewald_cut, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
             unique_pairs, nl_ff, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 0., 0., xy, initial_safety_margin=nl_safety_margin)
             nl_positions, nl_box = positions, box
         if boundary_flag == 0:
@@ -2004,7 +2004,7 @@ def wrap_bd(
         )
         # Update neighborlists
         nl, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, interaction_cutoff, 0., 0., unique_pairs, box)
-        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, interaction_cutoff, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
             unique_pairs, nl, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), interaction_cutoff, 0., 0., xy, initial_safety_margin=nl_safety_margin)
             nl_positions, nl_box = positions, box
         

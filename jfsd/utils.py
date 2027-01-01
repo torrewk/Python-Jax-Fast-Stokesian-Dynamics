@@ -133,16 +133,22 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
 
     safety_margin = initial_safety_margin
     max_neigh_prec = num_particles * 15
-    extended_cutoff = nl_cutoff + safety_margin
+    extended_cutoff = max(nl_cutoff, second_cutoff, third_cutoff) + safety_margin
+    xy = float(xy)
 
     # --- Cell List Construction ---
-    # Choose cell size (here we use extended_cutoff*2 or the smallest box dimension)
+    # Shear tilts the box: its image above is shifted by xy*ly along x. In the coordinates (x - xy*y, y, z) the box is
+    # upright and every coordinate is periodic by itself, so cells and nearest images are found in these coordinates.
+    upright_positions = positions.copy()
+    upright_positions[:, 0] -= xy * positions[:, 1]
     # An integer number of cells has to fit into each side of the box. With a narrower last cell, pairs that
     # reach across it through the periodic boundary would be two cells apart and would be missed.
-    n_cells = np.maximum(np.floor(l / extended_cutoff).astype(int), 1)
+    # Particles at distance r differ by up to r*sqrt(1 + xy^2) in the first of the upright coordinates.
+    smallest_cell = extended_cutoff * np.array([np.sqrt(1. + xy ** 2), 1., 1.])
+    n_cells = np.maximum(np.floor(l / smallest_cell).astype(int), 1)
     cell_size = l / n_cells
     # Shift positions so that the box goes from 0 to l (assumes positions originally centered at 0)
-    shifted_positions = positions + l * 0.5
+    shifted_positions = upright_positions + l * 0.5
     cell_indices = np.floor(shifted_positions / cell_size).astype(int)
     
     # Wrap indices of particles on the upper faces of the box (round-off), and use the full grid of cells for wrapping.
@@ -166,14 +172,14 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     dists = []
     
     def process_pair_list(list1, list2, same_cell=False):
-        pts1 = positions[list1]  # shape (n1, 3)
-        pts2 = positions[list2]  # shape (n2, 3)
+        pts1 = upright_positions[list1]  # shape (n1, 3)
+        pts2 = upright_positions[list2]  # shape (n2, 3)
         # Compute vector differences (broadcasted)
         diff = pts1[:, np.newaxis, :] - pts2[np.newaxis, :, :]
-        # Apply Lees–Edwards shear: adjust x by subtracting xy * y
-        diff[:, :, 0] -= xy * diff[:, :, 1]
         # Apply periodic boundary conditions using the minimum image convention:
         diff = diff - np.round(diff / l) * l
+        # Return to the tilted box (Lees–Edwards shear), where distances are measured
+        diff[:, :, 0] += xy * diff[:, :, 1]
         dist_sq = np.sum(diff**2, axis=-1)
         valid = (dist_sq > 0) & (dist_sq < extended_cutoff**2)
         inds1, inds2 = np.where(valid)
@@ -311,12 +317,13 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
 
 
 @jit
-def lists_are_outdated(positions, list_positions, box, list_box, safety_margin):
+def lists_are_outdated(positions, list_positions, box, list_box, cutoff, safety_margin):
     """
-    Check whether a pair can have come within a cutoff without being in the neighbor lists.
+    Check whether a pair can have come within the cutoff without being in the neighbor lists.
 
-    When they are built, the lists hold all pairs closer than cutoff + safety_margin. The distance of a pair changes
-    by at most twice the largest displacement of a particle, plus the change of the box tilt.
+    When they are built, the lists hold all pairs closer than cutoff + safety_margin. Since then, shear has changed the
+    tilt xy of the box by t, which shortens a distance at most by the factor sqrt(1 + t^2/4) - |t|/2. The motion of the
+    particles relative to the shear shortens it further, by at most twice the largest displacement of a particle.
 
     Parameters
     ----------
@@ -324,6 +331,8 @@ def lists_are_outdated(positions, list_positions, box, list_box, safety_margin):
         Current particle positions, and the positions for which the lists were built.
     box, list_box : (3, 3) arrays
         Current box, and the box for which the lists were built.
+    cutoff : float
+        Largest of the cutoffs for which the lists were built.
     safety_margin : float
         Margin with which the lists were built.
 
@@ -332,8 +341,11 @@ def lists_are_outdated(positions, list_positions, box, list_box, safety_margin):
     bool
         True if the lists have to be rebuilt.
     """
-    moved = jnp.sqrt(jnp.max(jnp.sum(displacement_fn(positions, list_positions, box) ** 2, axis=-1)))
-    return 2.0 * moved + jnp.max(jnp.abs(box - list_box)) > safety_margin
+    tilt = box[0, 1] / box[1, 1] - list_box[0, 1] / list_box[1, 1]
+    sheared_positions = list_positions.at[:, 0].add(tilt * list_positions[:, 1])
+    moved = jnp.sqrt(jnp.max(jnp.sum(displacement_fn(positions, sheared_positions, box) ** 2, axis=-1)))
+    shortening = jnp.sqrt(1. + tilt ** 2 / 4.) - jnp.abs(tilt) / 2.
+    return shortening * (cutoff + safety_margin) - 2. * moved < cutoff
 
 
 def check_ewald_cutoff(ewald_cut: float, box_x: float, box_y: float, box_z: float, error: float):
