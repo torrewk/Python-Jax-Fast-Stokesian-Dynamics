@@ -504,6 +504,7 @@ def wrap_sd(
     _, shift_fn_open = space.periodic_general(box, fractional_coordinates=False, wrapped=False)
     # compute neighbor lists 
     unique_pairs, nl_ff, nl_lub, nl_prec, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
+    nl_positions, nl_box = positions, box # positions and box for which the lists were built
 
     if boundary_flag == 0:
         # Initialize periodic hydrodynamic quantities
@@ -1190,9 +1191,9 @@ def wrap_sd(
         nl_ff, nl_lub, nl_prec, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 3.99, 2.1, unique_pairs, box)
         # Check for overlaps
         check_overlap(positions, num_particles, unique_pairs, box)
-        if not nl_list_bound: # Re-allocate list if number of neighbors exceeded list size.  
-            print('Re-allocating neighborlist...')   
-            unique_pairs, nl_ff, nl_lub, nl_prec, _ = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
+            unique_pairs, nl_ff, nl_lub, nl_prec, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 3.99, 2.1, xy)
+            nl_positions, nl_box = positions, box
         if boundary_flag == 0:
             gaussian_grid_spacing = utils.precompute_grid_distancing(
                 gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
@@ -1450,6 +1451,7 @@ def wrap_rpy(
     
     # compute neighbor lists 
     unique_pairs, nl_ff, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 0., 0., xy)
+    nl_positions, nl_box = positions, box # positions and box for which the lists were built
     
     n_iter_Lanczos_ff = 2  # set initial Lanczos iterations, for thermal fluctuation calculation
     if boundary_flag == 0:
@@ -1740,8 +1742,9 @@ def wrap_rpy(
         
         # Update neighborlists
         nl_ff, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, ewald_cut, 0., 0., unique_pairs, box)
-        if not nl_list_bound: # Re-allocate list if number of neighbors exceeded list size.     
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
             unique_pairs, nl_ff, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), ewald_cut, 0., 0., xy, initial_safety_margin=nl_safety_margin)
+            nl_positions, nl_box = positions, box
         if boundary_flag == 0:
             gaussian_grid_spacing = utils.precompute_grid_distancing(
                 gauss_support, gridh[0], xy, positions, num_particles, grid_x, grid_y, grid_z, lx, ly, lz
@@ -1928,6 +1931,7 @@ def wrap_bd(
     box = jnp.array([[lx, ly * xy, lz * 0.0], [0.0, ly, lz * 0.0], [0.0, 0.0, lz]])
     # compute neighbor lists 
     unique_pairs, nl, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), interaction_cutoff, 0., 0., xy)
+    nl_positions, nl_box = positions, box # positions and box for which the lists were built
 
     # set external applied forces/torques (no pair-interactions, will be added later)
     external_forces = jnp.zeros(3 * num_particles, float)
@@ -1997,8 +2001,9 @@ def wrap_bd(
         )
         # Update neighborlists
         nl, _, _, nl_list_bound = utils.update_neighborlist(num_particles, positions, interaction_cutoff, 0., 0., unique_pairs, box)
-        if not nl_list_bound: # Re-allocate list if number of neighbors exceeded list size.     
+        if not nl_list_bound or utils.lists_are_outdated(positions, nl_positions, box, nl_box, nl_safety_margin): # Rebuild the lists if they are full, or if particles have moved so far that a pair may be missing
             unique_pairs, nl, _, _, nl_safety_margin = utils.cpu_nlist(positions, np.array([lx,ly,lz]), interaction_cutoff, 0., 0., xy, initial_safety_margin=nl_safety_margin)
+            nl_positions, nl_box = positions, box
         
         # if system is sheared, strain wave-vectors grid and update box tilt factor
         if shear_rate_0 != 0:
