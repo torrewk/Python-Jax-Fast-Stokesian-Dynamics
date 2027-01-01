@@ -16,6 +16,9 @@ from jfsd import applied_forces, mobility, resistance, shear, solver, thermal, u
 from jfsd import jaxmd_space as space
 
 config.update("jax_enable_x64", False)  # Disable double precision by default
+# On recent GPUs (NVIDIA Ampere and later) JAX multiplies single-precision matrices in the reduced format TF32 by default.
+# Particle distances, which are formed with matrix products, are then wrong by up to about 0.01 radii.
+config.update("jax_default_matmul_precision", "float32")
 os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"  # Avoid JAX preallocating most GPU memory
 
 def main(
