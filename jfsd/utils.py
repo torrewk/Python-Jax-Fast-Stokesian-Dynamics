@@ -113,7 +113,7 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     Returns
     -------
     unique_pairs : jnp.array
-        (2, num_pairs) array of unique neighbor pairs (with the smaller index first).
+        (2, length) array of unique neighbor pairs, filled up with num_particles to one of a few lengths.
     masked_pairs : jnp.array
         Neighbor list where pairs with distance >= nl_cutoff are replaced with num_particles.
     smaller_list_1 : jnp.array
@@ -133,17 +133,27 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
 
     safety_margin = initial_safety_margin
     max_neigh_prec = num_particles * 15
-    extended_cutoff = nl_cutoff + safety_margin
+    extended_cutoff = float(max(nl_cutoff, second_cutoff, third_cutoff)) + safety_margin
+    xy = float(xy)
 
     # --- Cell List Construction ---
-    # Choose cell size (here we use extended_cutoff*2 or the smallest box dimension)
-    cell_size = min(extended_cutoff, np.min(l) * 0.5)
+    # Shear tilts the box: its image above is shifted by xy*ly along x. In the coordinates (x - xy*y, y, z) the box is
+    # upright and every coordinate is periodic by itself, so cells and nearest images are found in these coordinates.
+    upright_positions = positions.copy()
+    upright_positions[:, 0] -= xy * positions[:, 1]
+    # An integer number of cells has to fit into each side of the box. With a narrower last cell, pairs that
+    # reach across it through the periodic boundary would be two cells apart and would be missed.
+    # Particles at distance r differ by up to r*sqrt(1 + xy^2) in the first of the upright coordinates.
+    smallest_cell = extended_cutoff * np.array([np.sqrt(1. + xy ** 2), 1., 1.])
+    n_cells = np.maximum(np.floor(l / smallest_cell).astype(int), 1)
+    cell_size = l / n_cells
     # Shift positions so that the box goes from 0 to l (assumes positions originally centered at 0)
-    shifted_positions = positions + l * 0.5
+    shifted_positions = upright_positions + l * 0.5
     cell_indices = np.floor(shifted_positions / cell_size).astype(int)
     
-    # Instead of using the full grid dims from the box, we use the occupied dimensions:
-    occupied_dims = cell_indices.max(axis=0) + 1
+    # Wrap indices of particles on the upper faces of the box (round-off), and use the full grid of cells for wrapping.
+    cell_indices %= n_cells
+    occupied_dims = n_cells
 
     # Build a dictionary mapping a cell (as a tuple) to the list of particle indices in that cell.
     cell_dict = {}
@@ -162,14 +172,14 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     dists = []
     
     def process_pair_list(list1, list2, same_cell=False):
-        pts1 = positions[list1]  # shape (n1, 3)
-        pts2 = positions[list2]  # shape (n2, 3)
+        pts1 = upright_positions[list1]  # shape (n1, 3)
+        pts2 = upright_positions[list2]  # shape (n2, 3)
         # Compute vector differences (broadcasted)
         diff = pts1[:, np.newaxis, :] - pts2[np.newaxis, :, :]
-        # Apply Lees–Edwards shear: adjust x by subtracting xy * y
-        diff[:, :, 0] -= xy * diff[:, :, 1]
         # Apply periodic boundary conditions using the minimum image convention:
         diff = diff - np.round(diff / l) * l
+        # Return to the tilted box (Lees–Edwards shear), where distances are measured
+        diff[:, :, 0] += xy * diff[:, :, 1]
         dist_sq = np.sum(diff**2, axis=-1)
         valid = (dist_sq > 0) & (dist_sq < extended_cutoff**2)
         inds1, inds2 = np.where(valid)
@@ -212,6 +222,14 @@ def cpu_nlist(positions, l, nl_cutoff, second_cutoff, third_cutoff, xy, initial_
     pairs = np.stack((pairs_i, pairs_j), axis=0)
     unique_pairs, unique_indices = np.unique(pairs, axis=1, return_index=True)
     dists = dists[unique_indices]
+    
+    # Compiled functions depend on the length of the lists. Fill the lists up with masked pairs to one of a few lengths
+    # (eight per factor of two), so that after most rebuilds nothing has to be compiled again.
+    num_pairs = unique_pairs.shape[1]
+    length_step = max(2 ** (num_pairs.bit_length() - 4), 16)
+    num_masked = length_step - num_pairs % length_step
+    unique_pairs = np.pad(unique_pairs, ((0, 0), (0, num_masked)), constant_values=num_particles)
+    dists = np.pad(dists, (0, num_masked), constant_values=np.inf)
     
     # --- Build the Masked Neighbor Lists ---
     # nlist1: For pairs with distance >= nl_cutoff, set both indices to num_particles.
@@ -291,8 +309,8 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
     nlist3 : jnp.array
         Neighbor list where pairs with distance >= third_cutoff are replaced with num_particles,
         sorted by the first index and truncated to a fixed maximum number of columns.
-    jnp.any(jnp.equal(nlist1, num_particles)) : bool
-        Boolean flag to indicate when lists need to be re-allocated.
+    some_masked : bool
+        Boolean flag to indicate when lists need to be re-allocated (if False).
     
     """
     delta = displacement_fn(positions[unique_pairs[0],:], positions[unique_pairs[1],:], box)
@@ -302,8 +320,41 @@ def update_neighborlist(num_particles, positions, nl_cutoff, second_cutoff, thir
     nlist3 = jnp.where(dist_sq > third_cutoff*third_cutoff, num_particles, unique_pairs)
     delta = jnp.argsort(nlist3[0,:])
     nlist3 = nlist3[:,delta]
+    some_masked = jnp.any(jnp.equal(nlist1, num_particles) & (unique_pairs < num_particles)) # entries that only fill the list do not count
     
-    return nlist1, nlist2, nlist3[:, : num_particles*15], jnp.any(jnp.equal(nlist1, num_particles))
+    return nlist1, nlist2, nlist3[:, : num_particles*15], some_masked
+
+
+@jit
+def lists_are_outdated(positions, list_positions, box, list_box, cutoff, safety_margin):
+    """
+    Check whether a pair can have come within the cutoff without being in the neighbor lists.
+
+    When they are built, the lists hold all pairs closer than cutoff + safety_margin. Since then, shear has changed the
+    tilt xy of the box by t, which shortens a distance at most by the factor sqrt(1 + t^2/4) - |t|/2. The motion of the
+    particles relative to the shear shortens it further, by at most twice the largest displacement of a particle.
+
+    Parameters
+    ----------
+    positions, list_positions : (N, 3) arrays
+        Current particle positions, and the positions for which the lists were built.
+    box, list_box : (3, 3) arrays
+        Current box, and the box for which the lists were built.
+    cutoff : float
+        Largest of the cutoffs for which the lists were built.
+    safety_margin : float
+        Margin with which the lists were built.
+
+    Returns
+    -------
+    bool
+        True if the lists have to be rebuilt.
+    """
+    tilt = box[0, 1] / box[1, 1] - list_box[0, 1] / list_box[1, 1]
+    sheared_positions = list_positions.at[:, 0].add(tilt * list_positions[:, 1])
+    moved = jnp.sqrt(jnp.max(jnp.sum(displacement_fn(positions, sheared_positions, box) ** 2, axis=-1)))
+    shortening = jnp.sqrt(1. + tilt ** 2 / 4.) - jnp.abs(tilt) / 2.
+    return shortening * (cutoff + safety_margin) - 2. * moved < cutoff
 
 
 def check_ewald_cutoff(ewald_cut: float, box_x: float, box_y: float, box_z: float, error: float):
@@ -713,7 +764,7 @@ def find_overlaps(positions: ArrayLike, sigma: float, num_particles: int,
     dr = displacement_fn(positions[nlist[0,:],:], positions[nlist[1,:],:], box)
     dist_sq = jnp.sum(dr*dr,axis=1)    
     sigma_sq = sigma * sigma
-    mask = jnp.where(dist_sq < sigma_sq, 1.0, 0.0)  # build mask from distances < cutoff    
+    mask = jnp.where((dist_sq < sigma_sq) & (nlist[0, :] < num_particles), 1.0, 0.0)  # build mask from distances < cutoff    
     return jnp.sum(mask)
 
 
